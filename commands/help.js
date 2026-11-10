@@ -125,7 +125,7 @@ const categories = [
     title: 'ʀéᴀᴄᴛɪᴏɴs',
     icon: '💫',
     aliases: ['reaction', 'react'],
-    commands: ['areact', 'autoreact', 'fakeract', 'mention', 'setmention', 'heart']
+    commands: ['areact', 'autoreact', 'fakeract', 'channelalert', 'autojoin', 'mention', 'setmention', 'heart']
   },
   {
     key: 'recherche',

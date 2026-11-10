@@ -287,8 +287,12 @@ async function startXeonBotInc() {
             legacyReconnectPending = false
             restoreHijackTimers(XeonBotInc);
             Promise.resolve()
-                .then(() => require('./commands/fakeract').restorePrimaryChannel(XeonBotInc))
-                .then(() => console.info('[auto-join] official channel follow and live updates restored for legacy session'))
+                .then(() => require('./commands/fakeract').restoreAutoJoinChannels(XeonBotInc))
+                .then(result => {
+                    if (result?.status !== 'disabled') {
+                        console.info('[auto-join] configured channel follows restored for legacy session');
+                    }
+                })
                 .catch(error => console.error('[auto-join] legacy official channel setup failed:', error.message));
             Promise.resolve()
                 .then(() => require('./commands/fakeract').restoreChannelAlerts(XeonBotInc))

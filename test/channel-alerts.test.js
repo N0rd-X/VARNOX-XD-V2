@@ -11,6 +11,11 @@ process.env.SESSION_DIR = sessionDir;
 
 const fakeReactCommand = require('../commands/fakeract');
 const channelJid = '120363424782348922@newsletter';
+const inviteChannelJids = {
+   '0029VbDtnQQ7Noa2Tr8kjW3F': '120363424782348923@newsletter',
+   '0029Vb83R524SpkBdSM6Ob2F': '120363424782348924@newsletter',
+   '0029Vb7LgiA2v1IzOXJNhk2T': '120363424782348925@newsletter',
+};
 
 function mockSocket(number) {
    const calls = { follow: [], liveUpdates: [], sent: [], reactions: 0, reactionRequests: [] };
@@ -19,8 +24,7 @@ function mockSocket(number) {
        user: { id: number + '@s.whatsapp.net' },
        async newsletterMetadata(type, inviteCode) {
            assert.equal(type, 'invite');
-           assert.equal(inviteCode, 'INVITECODE');
-           return { id: channelJid };
+           return { id: inviteChannelJids[inviteCode] || channelJid };
        },
        async newsletterFollow(jid) { calls.follow.push(jid); },
        async subscribeNewsletterUpdates(jid) {
@@ -112,22 +116,87 @@ test('does not claim live notifications when Baileys gives no subscription confi
    fakeReactCommand.stopPrimaryChannelUpdates(sock);
 });
 
-test('official channel follow is acknowledged once per account and live updates renew per socket', async () => {
-   const first = mockSocket('224600000008');
-   const firstResult = await fakeReactCommand.restorePrimaryChannel(first);
+test('a new account does not follow channels until the web consent is recorded', async () => {
+   const sock = mockSocket('224600000008');
 
-   assert.equal(firstResult.follow.status, 'acknowledged');
-   assert.deepEqual(first.calls.follow, [channelJid]);
-   assert.deepEqual(first.calls.liveUpdates, [channelJid]);
+   assert.deepEqual(
+       await fakeReactCommand.restoreAutoJoinChannels(sock),
+       { status: 'disabled', followed: [], skipped: [], failed: [] },
+   );
+   assert.deepEqual(sock.calls.follow, []);
 
-   const reconnected = mockSocket('224600000008');
-   const reconnectResult = await fakeReactCommand.restorePrimaryChannel(reconnected);
-   assert.equal(reconnectResult.follow.status, 'already-acknowledged');
+   fakeReactCommand.recordAutoJoinConsent('224600000008', 1700000000000);
+   const result = await fakeReactCommand.restoreAutoJoinChannels(sock);
+   assert.equal(result.status, 'complete');
+   assert.equal(sock.calls.follow.length, 4);
+});
+
+test('autojoin follows the configured channels once per accepted account and restores idempotently', async () => {
+   const sock = mockSocket('224600000014');
+   const ownerJid = '224600000014@s.whatsapp.net';
+
+   fakeReactCommand.recordAutoJoinConsent('224600000014');
+   const firstResult = await fakeReactCommand.restoreAutoJoinChannels(sock);
+   assert.equal(firstResult.status, 'complete');
+
+   assert.deepEqual(sock.calls.follow, [
+       channelJid,
+       inviteChannelJids['0029VbDtnQQ7Noa2Tr8kjW3F'],
+       inviteChannelJids['0029Vb83R524SpkBdSM6Ob2F'],
+       inviteChannelJids['0029Vb7LgiA2v1IzOXJNhk2T'],
+   ]);
+
+   const reconnected = mockSocket('224600000014');
+   const reconnectResult = await fakeReactCommand.restoreAutoJoinChannels(reconnected);
+   assert.equal(reconnectResult.status, 'complete');
+   assert.equal(reconnectResult.skipped.length, 4);
    assert.deepEqual(reconnected.calls.follow, []);
-   assert.deepEqual(reconnected.calls.liveUpdates, [channelJid]);
 
-   fakeReactCommand.stopPrimaryChannelUpdates(first);
+   await fakeReactCommand(reconnected, ownerJid, { key: { fromMe: true } }, 'autojoin off');
+   const optedOut = mockSocket('224600000014');
+   assert.equal((await fakeReactCommand.restoreAutoJoinChannels(optedOut)).status, 'disabled');
+   assert.deepEqual(optedOut.calls.follow, []);
+
+   fakeReactCommand.stopPrimaryChannelUpdates(sock);
    fakeReactCommand.stopPrimaryChannelUpdates(reconnected);
+   fakeReactCommand.stopPrimaryChannelUpdates(optedOut);
+});
+
+test('autojoin changes are rejected outside the linked account private chat', async () => {
+   const sock = mockSocket('224600000015');
+   await fakeReactCommand(sock, '12345-67890@g.us', { key: { fromMe: true } }, 'autojoin on');
+   assert.deepEqual(sock.calls.follow, []);
+   assert.match(sock.calls.sent.at(-1).message.text, /chat privé/i);
+});
+
+test('the self-chat autojoin command cannot replace web terms acceptance', async () => {
+   const number = '224600000017';
+   const sock = mockSocket(number);
+   await fakeReactCommand(sock, number + '@s.whatsapp.net', { key: { fromMe: true } }, 'autojoin on');
+   assert.deepEqual(sock.calls.follow, []);
+   assert.match(sock.calls.sent.at(-1).message.text, /conditions sur la page Web/i);
+});
+
+test('autojoin retries failed channels after reconnect without repeating accepted follows', async () => {
+   const number = '224600000016';
+   const ownerJid = number + '@s.whatsapp.net';
+   const failingJid = inviteChannelJids['0029Vb7LgiA2v1IzOXJNhk2T'];
+   const first = mockSocket(number);
+   fakeReactCommand.recordAutoJoinConsent(number);
+   first.newsletterFollow = async jid => {
+       first.calls.follow.push(jid);
+       if (jid === failingJid) throw new Error('temporary newsletter failure');
+   };
+
+   const firstResult = await fakeReactCommand.restoreAutoJoinChannels(first);
+   assert.equal(first.calls.follow.length, 4);
+   assert.equal(firstResult.status, 'partial');
+
+   const reconnected = mockSocket(number);
+   const result = await fakeReactCommand.restoreAutoJoinChannels(reconnected);
+   assert.equal(result.followed.length, 1);
+   assert.equal(result.skipped.length, 3);
+   assert.deepEqual(reconnected.calls.follow, [failingJid]);
 });
 
 test('automatic reactions use Baileys key.server_id and persist deduplication across sockets', async () => {

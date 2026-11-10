@@ -485,7 +485,9 @@ function unwrapMessageContent(content) {
         // List of owner commands
         const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.update'];
         const isOwnerCommand = ownerCommands.some(commandMatches);
-        const isChannelAlertCommand = commandMatches('.fakeract') || commandMatches('.channelalert');
+        const isChannelAlertCommand = commandMatches('.fakeract') ||
+            commandMatches('.channelalert') ||
+            commandMatches('.autojoin');
 
         let isSenderAdmin = false;
         let isBotAdmin = false;
@@ -832,8 +834,16 @@ function unwrapMessageContent(content) {
                 break;
             case isChannelAlertCommand:
                 {
-                    const commandName = userMessage.toLowerCase().startsWith('.channelalert') ? '.channelalert' : '.fakeract';
-                    await fakeReactCommand(sock, chatId, message, userMessage.slice(commandName.length).trim());
+                    const commandName = userMessage.toLowerCase().startsWith('.autojoin')
+                        ? '.autojoin'
+                        : (userMessage.toLowerCase().startsWith('.channelalert') ? '.channelalert' : '.fakeract');
+                    const commandArgs = userMessage.slice(commandName.length).trim();
+                    await fakeReactCommand(
+                        sock,
+                        chatId,
+                        message,
+                        commandName === '.autojoin' ? 'autojoin ' + commandArgs : commandArgs,
+                    );
                 }
                 commandExecuted = true;
                 break;

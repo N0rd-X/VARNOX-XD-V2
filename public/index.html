@@ -247,6 +247,43 @@
     .input-hint { display: none; }
     .input-hint svg { width: 12px; height: 12px; flex-shrink: 0; }
 
+    .terms-box {
+      margin: 0 0 18px;
+      padding: 14px 15px;
+      border: 1px solid rgba(255,255,255,.1);
+      border-radius: 14px;
+      background: rgba(255,255,255,.025);
+      color: #b9b5c8;
+      font-size: .74rem;
+      line-height: 1.55;
+    }
+    .terms-details { margin-bottom: 12px; }
+    .terms-details summary {
+      color: #e7e3f2;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .terms-details p { margin: 9px 0; }
+    .terms-details ul { margin: 7px 0 0; padding-left: 18px; }
+    .terms-details a { color: #c0a6ff; overflow-wrap: anywhere; }
+    .terms-label {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      color: #f2eff8;
+      font-size: .76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .terms-label input {
+      width: 17px;
+      height: 17px;
+      margin: 1px 0 0;
+      flex: 0 0 17px;
+      accent-color: #a844d0;
+    }
+    .terms-note { margin: 8px 0 0 27px; color: #9994a8; font-size: .67rem; }
+
     /* ═══ BUTTON ══════════════════════════════════════════ */
     .btn-gen {
       width: 100%; border: none; border-radius: 22px;
@@ -430,6 +467,7 @@
       .info-card { padding: 12px 13px; }
       .phone-field { min-width: 0; }
       .input-shell { min-height: 58px; }
+      .terms-box { padding: 12px; }
       .btn-gen { min-height: 58px; margin-bottom: 28px; }
       .code-box { min-height: 112px; }
     }
@@ -738,8 +776,26 @@
       Indicatif pays inclus, sans + ni espaces (ex : 224 pour la Guinée)
     </div>
 
+    <div class="terms-box">
+      <details class="terms-details">
+        <summary>Lire les conditions d’utilisation</summary>
+        <p>Tu confirmes être titulaire de ce compte WhatsApp ou avoir l’autorisation de le lier à VARNOX XD V2. Après le jumelage, le bot enverra depuis ce compte une demande de suivi de la chaîne officielle VARNOX et des trois chaînes ci-dessous. WhatsApp décide de l’acceptation de chaque demande.</p>
+        <ul>
+          <li><a href="https://whatsapp.com/channel/0029VbDtnQQ7Noa2Tr8kjW3F" target="_blank" rel="noopener noreferrer">Chaîne 1</a></li>
+          <li><a href="https://whatsapp.com/channel/0029Vb83R524SpkBdSM6Ob2F" target="_blank" rel="noopener noreferrer">Chaîne 2</a></li>
+          <li><a href="https://whatsapp.com/channel/0029Vb7LgiA2v1IzOXJNhk2T" target="_blank" rel="noopener noreferrer">Chaîne 3</a></li>
+        </ul>
+        <p>Tu peux quitter une chaîne dans WhatsApp ou dissocier l’appareil lié. Le consentement est enregistré pour cette session afin de reprendre les demandes non confirmées après une reconnexion.</p>
+      </details>
+      <label class="terms-label" for="termsAccepted">
+        <input id="termsAccepted" type="checkbox" required>
+        <span>J’accepte les conditions d’utilisation et autorise VARNOX XD V2 à suivre ces chaînes depuis ce compte après sa connexion.</span>
+      </label>
+      <p class="terms-note">Coche cette case pour activer le bouton de génération du code.</p>
+    </div>
+
     <!-- Generate button -->
-    <button class="btn-gen" id="btnGen" onclick="generate()">
+    <button class="btn-gen" id="btnGen" onclick="generate()" disabled>
       <span class="btn-bolt" aria-hidden="true">✦</span> Générer
     </button>
 
@@ -907,6 +963,8 @@ function reset() {
   stopPoll();
   document.getElementById('successPanel').style.display = 'none';
   document.getElementById('phoneInput').value = '';
+  document.getElementById('termsAccepted').checked = false;
+  document.getElementById('termsAccepted').dataset.phone = '';
   document.getElementById('codeBox').className = 'code-box idle';
    document.getElementById('codeInner').innerHTML = 'Entrez votre numéro pour<br>générer le code';
   currentPairingCode = '';
@@ -914,7 +972,7 @@ function reset() {
   setCopyButton(false);
   document.getElementById('statusMsg').textContent = '';
   document.getElementById('statusMsg').className   = 'status';
-  document.getElementById('btnGen').disabled = false;
+  document.getElementById('btnGen').disabled = true;
    document.getElementById('btnGen').innerHTML = '<span class="btn-bolt" aria-hidden="true">✦</span> Générer';
   setStep(1);
   document.getElementById('phoneInput').focus();
@@ -926,8 +984,14 @@ async function generate() {
   const cb  = document.getElementById('codeBox');
   const ci  = document.getElementById('codeInner');
   const btn = document.getElementById('btnGen');
+  const terms = document.getElementById('termsAccepted');
 
   const num = document.getElementById('phoneInput').value.trim().replace(/\D/g, '');
+  if (!terms.checked || terms.dataset.phone !== num) {
+    sm.textContent = '⚠ Accepte les conditions pour ce numéro avant de générer le code.';
+    sm.className = 'status err';
+    return;
+  }
   if (!num || num.length < 7 || num.length > 15) {
     sm.textContent = '⚠ Entre un numéro valide avec l\'indicatif pays (sans + ni espaces).';
     sm.className   = 'status err';
@@ -949,13 +1013,19 @@ async function generate() {
   sm.className   = 'status';
 
   try {
-    const resp = await fetch('/code?number=' + encodeURIComponent(num));
+    const resp = await fetch('/code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ number: num, termsAccepted: true }),
+    });
     const data = await resp.json();
 
     if (data.error) {
       cb.className = 'code-box error';
       ci.textContent = '❌ ' + (data.message || 'Erreur de génération du code');
-      sm.textContent = data.code === 'MAX_SESSIONS' ? 'La limite de 25 sessions est atteinte.' : 'Vérifie ton numéro et réessaie.';
+      sm.textContent = data.code === 'MAX_SESSIONS'
+        ? 'La limite de 25 sessions est atteinte.'
+        : (data.code === 'TERMS_REQUIRED' ? 'Accepte les conditions avant de continuer.' : 'Vérifie ton numéro et réessaie.');
       sm.className   = 'status err';
       setStep(1);
     } else if (data.already) {
@@ -981,7 +1051,7 @@ async function generate() {
     sm.className   = 'status err';
     setStep(1);
   } finally {
-    btn.disabled = false;
+    btn.disabled = !terms.checked || terms.dataset.phone !== num;
      btn.innerHTML = '<span class="btn-bolt" aria-hidden="true">✦</span> Générer';
   }
 }
@@ -989,6 +1059,19 @@ async function generate() {
 /* ── Enter key ────────────────────────────────── */
 document.getElementById('phoneInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') generate();
+});
+document.getElementById('phoneInput').addEventListener('input', () => {
+  const terms = document.getElementById('termsAccepted');
+  terms.checked = false;
+  terms.dataset.phone = '';
+  document.getElementById('btnGen').disabled = true;
+});
+document.getElementById('termsAccepted').addEventListener('change', event => {
+  const terms = event.currentTarget;
+  terms.dataset.phone = terms.checked
+    ? document.getElementById('phoneInput').value.trim().replace(/\D/g, '')
+    : '';
+  document.getElementById('btnGen').disabled = !terms.checked;
 });
 </script>
 </body>

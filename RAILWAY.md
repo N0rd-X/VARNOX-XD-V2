@@ -13,10 +13,10 @@
 
     ## Channel alerts
 
-    Channel following is per-account and opt-in. From each linked WhatsApp account, send .channelalert followed by the official WhatsApp channel invite link. The command follows that channel and requests Baileys live updates. The live-update subscription is re-established after a socket reconnect. Use .channelalert status or .channelalert off to inspect or disable alerts for that account.
+    Channel alerts remain a per-account choice through .channelalert. For autojoin, the Web pairing page requires explicit consent for the channel-follow terms. After a successful link, the bot sends follow requests for the official VARNOX channel and three configured channels; pending follows are retried on reconnect. An already-linked account can accept through the page without generating another code. Use .autojoin status or .autojoin off in the private self-chat to inspect or stop future retries.
 
     The application does not generate reactions through a pool of linked accounts. Baileys exposes a newsletter reaction method, but automated multi-account reactions would artificially amplify channel engagement; this project keeps notifications private and per-account instead.
 
     ## Build
 
-    The deployment build uses the checked-in pnpm-lock.yaml in frozen mode, the application declares Node 20, and the start command remains node web.js (or pnpm start on Render).
+    The deployment build uses the checked-in pnpm-lock.yaml in frozen mode, the application declares Node 22, and the start command remains node web.js (or pnpm start on Render).

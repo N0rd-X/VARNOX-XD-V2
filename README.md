@@ -176,7 +176,7 @@ Enter your WhatsApp number → Get the 8-digit pairing code → Link your bot!
 | `PORT` | Auto-set by Render (default `10000`) | Auto |
 | `PREFIX` | Command prefix (default `.`) | No |
 | `BOT_NAME` | Bot display name | No |
-| `WORKER_MAX_SESSIONS` | Real session slots per worker (default `100`) | No |
+| `WORKER_MAX_SESSIONS` | Session slots per worker (Render sets `25`; the application cap is `25`) | No |
 | `MAX_WORKERS` | In-process worker pool size (default `1`) | No |
 | `WORKER_ID` | Stable worker identifier | No |
 | `SESSION_REGISTRY_FILE` | Persistent metadata registry path | No |
@@ -196,6 +196,18 @@ legacy `/code` alias preserved). The administrative `/workers`, `/sessions`,
 `/session/:id`, `/session/:id/status`, `/debug` and `/reset` routes require
 `ADMIN_TOKEN` in production. The registry stores metadata only, never Baileys
 credentials.
+
+### Channel autojoin
+
+Before pairing, the Web page requires acceptance of the channel-follow terms
+for that phone number. After WhatsApp successfully links the account, the bot
+sends follow requests for the official VARNOX channel and the three configured
+channels. Acceptance is saved per account on the persistent session disk;
+unfinished requests are retried after reconnection. For an already-connected
+account, accept the terms on the Web page to start following without generating
+a new pairing code. In the private self-chat, `.autojoin status` checks the
+saved state and `.autojoin off` stops future retries; it does not unfollow
+channels already joined in WhatsApp.
 
 ---
 

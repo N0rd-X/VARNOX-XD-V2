@@ -55,6 +55,7 @@ const {
   normalizePhoneNumber,
   maskPhoneNumber,
 } = require('./lib/session-manager');
+const { hasAcceptedPairingTerms } = require('./lib/pairing-consent');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -660,6 +661,13 @@ async function handleCode(req, res) {
   if (!rawNumber.trim()) return res.status(400).json({ error: true, message: 'Numéro requis' });
   if (!number || !/^\+?[\d\s().-]+$/.test(rawNumber) || !PhoneNumber(`+${number}`).isValid())
     return res.status(400).json({ error: true, message: 'Numéro invalide (7–15 chiffres).' });
+  if (!hasAcceptedPairingTerms(req.body?.termsAccepted)) {
+    return res.status(400).json({
+      error: true,
+      code: 'TERMS_REQUIRED',
+      message: 'Accepte les conditions d’utilisation et l’autojoin des chaînes avant de générer un code.',
+    });
+  }
   if (!allowPairingRequest(req, number)) {
     PAIRING_METRICS.rejected += 1;
     return res.status(429).json({
@@ -669,15 +677,36 @@ async function handleCode(req, res) {
     });
   }
 
+  try {
+    require('./commands/fakeract').recordAutoJoinConsent(number, Date.now());
+  } catch (error) {
+    console.error('[VARNOX] Could not persist channel-follow consent for ' + maskPhoneNumber(number) + ': ' + error.message);
+    return res.status(500).json({
+      error: true,
+      code: 'CONSENT_SAVE_FAILED',
+      message: 'Le consentement n’a pas pu être sauvegardé. Réessaie avant de générer le code.',
+    });
+  }
+
   // Déjà connecté ?
   const existing = getBotInstance(number);
-  if (existing?.connected)
+  if (existing?.connected) {
+    let autoJoin = { status: 'pending' };
+    try {
+      autoJoin = await require('./commands/fakeract').restoreAutoJoinChannels(existing.sock);
+    } catch (error) {
+      console.error('[VARNOX] Channel autojoin failed for ' + maskPhoneNumber(number) + ': ' + error.message);
+      autoJoin = { status: 'failed' };
+    }
     return res.json({
       error: false,
       already: true,
       sessionId: sessionManager.getByPhone(number)?.sessionId || existing.sessionId || null,
       message: 'Déjà connecté.',
+      autoJoinStatus: autoJoin.status,
+      autoJoinFailures: Array.isArray(autoJoin.failed) ? autoJoin.failed.length : 0,
     });
+  }
   if (existing && !existing.connected) {
     return res.status(409).json({
       error: true,

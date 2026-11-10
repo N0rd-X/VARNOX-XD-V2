@@ -11,15 +11,24 @@ const REACTION_STATE_DIR = path.join(SESSION_DIR, 'channel-reactions');
 const CHANNEL_LINK = new RegExp('^(?:https?://)?(?:www[.]?)?whatsapp[.]com/channel/([^/?# ]+)(?:/([0-9]+))?(?:[/?#].*)?$', 'i');
 const REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '👏', '🎉', '💯', '😍', '🤯', '🙏', '✨'];
 const PRIMARY_CHANNEL_JID = '120363424782348922@newsletter';
+const AUTOJOIN_CHANNELS = [
+   { key: 'official', label: 'Chaîne officielle VARNOX', channelJid: PRIMARY_CHANNEL_JID },
+   { key: '0029VbDtnQQ7Noa2Tr8kjW3F', label: 'Chaîne 1', inviteCode: '0029VbDtnQQ7Noa2Tr8kjW3F' },
+   { key: '0029Vb83R524SpkBdSM6Ob2F', label: 'Chaîne 2', inviteCode: '0029Vb83R524SpkBdSM6Ob2F' },
+   { key: '0029Vb7LgiA2v1IzOXJNhk2T', label: 'Chaîne 3', inviteCode: '0029Vb7LgiA2v1IzOXJNhk2T' },
+];
+const AUTOJOIN_CHANNEL_DELAY_MS = 350;
 if (process.env.PRIMARY_CHANNEL_JID && process.env.PRIMARY_CHANNEL_JID !== PRIMARY_CHANNEL_JID) {
    console.warn('[auto-join] ignoring PRIMARY_CHANNEL_JID override; official channel is ' + PRIMARY_CHANNEL_JID);
 }
 const pendingNotifications = new Set();
 const pendingReactions = new Set();
 const autoJoinTasks = new WeakMap();
+const primaryFollowTasks = new WeakMap();
 const primaryUpdateTasks = new WeakMap();
 const primaryUpdateTimers = new WeakMap();
 const primaryUpdateGenerations = new WeakMap();
+let autoJoinQueue = Promise.resolve();
 
 function parseChannelLink(value) {
    const match = String(value || '').trim().match(CHANNEL_LINK);
@@ -40,15 +49,19 @@ function maskedAccount(sock) {
    return number.length > 4 ? number.slice(0, 2) + '***' + number.slice(-2) : '***';
 }
 
-function accountStatePath(sock, directory = STATE_DIR) {
-   const number = accountNumber(sock);
+function accountStatePathForNumber(value, directory = STATE_DIR) {
+   const number = String(value || '').replace(/\D/g, '');
    if (!number) return null;
    const key = crypto.createHash('sha256').update(number).digest('hex');
    return path.join(directory, key + '.json');
 }
 
-function readAccountState(sock, directory, label) {
-   const file = accountStatePath(sock, directory);
+function accountStatePath(sock, directory = STATE_DIR) {
+   return accountStatePathForNumber(accountNumber(sock), directory);
+}
+
+function readAccountStateForNumber(number, directory, label) {
+   const file = accountStatePathForNumber(number, directory);
    if (!file) return {};
    try {
    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -61,13 +74,35 @@ function readAccountState(sock, directory, label) {
    }
 }
 
-function writeAccountState(sock, directory, state) {
-   const file = accountStatePath(sock, directory);
+function readAccountState(sock, directory, label) {
+   return readAccountStateForNumber(accountNumber(sock), directory, label);
+}
+
+function writeAccountStateForNumber(number, directory, state) {
+   const file = accountStatePathForNumber(number, directory);
    if (!file) throw new Error('Compte WhatsApp connecté introuvable');
    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
    const temp = file + '.' + process.pid + '.' + crypto.randomUUID() + '.tmp';
    fs.writeFileSync(temp, JSON.stringify(state, null, 2), { mode: 0o600 });
    fs.renameSync(temp, file);
+}
+
+function writeAccountState(sock, directory, state) {
+   return writeAccountStateForNumber(accountNumber(sock), directory, state);
+}
+
+function recordAutoJoinConsent(number, acceptedAt = Date.now()) {
+   const normalizedNumber = String(number || '').replace(/\D/g, '');
+   if (normalizedNumber.length < 7 || normalizedNumber.length > 15) {
+      throw new Error('Numéro invalide pour enregistrer le consentement');
+   }
+   const state = readAccountStateForNumber(normalizedNumber, AUTOJOIN_STATE_DIR, 'auto-join');
+   state.enabled = true;
+   state.termsAcceptedAt = Number.isFinite(Number(acceptedAt)) ? Number(acceptedAt) : Date.now();
+   state.enabledAt = state.enabledAt || state.termsAcceptedAt;
+   delete state.disabledAt;
+   writeAccountStateForNumber(normalizedNumber, AUTOJOIN_STATE_DIR, state);
+   return state;
 }
 
 function readState(sock) {
@@ -107,7 +142,7 @@ async function requestLiveUpdates(sock, newsletterJid) {
 
 async function ensurePrimaryChannelFollow(sock) {
    if (!sock || typeof sock !== 'object') throw new Error('Socket WhatsApp absent');
-   const existingTask = autoJoinTasks.get(sock);
+   const existingTask = primaryFollowTasks.get(sock);
    if (existingTask) return existingTask;
 
    const task = Promise.resolve().then(async () => {
@@ -129,8 +164,185 @@ async function ensurePrimaryChannelFollow(sock) {
        maskedAccount(sock) + ' channel=' + PRIMARY_CHANNEL_JID);
    return { status: 'acknowledged', channelJid: PRIMARY_CHANNEL_JID };
    });
-   autoJoinTasks.set(sock, task);
+   primaryFollowTasks.set(sock, task);
    return task;
+}
+
+function wait(ms) {
+   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function followConfiguredChannel(sock, target) {
+   if (typeof sock.newsletterFollow !== 'function') {
+      throw new Error('newsletterFollow n’est pas disponible dans cette version de Baileys');
+   }
+
+   let channelJid = target.channelJid;
+   if (!channelJid) {
+      if (typeof sock.newsletterMetadata !== 'function') {
+         throw new Error('newsletterMetadata n’est pas disponible dans cette version de Baileys');
+      }
+      const metadata = await sock.newsletterMetadata('invite', target.inviteCode);
+      channelJid = metadata?.id || metadata?.jid;
+   }
+   if (!channelJid || !String(channelJid).endsWith('@newsletter')) {
+      throw new Error('Chaîne introuvable ou JID invalide');
+   }
+
+   await sock.newsletterFollow(channelJid);
+   return channelJid;
+}
+
+async function processAutoJoinChannels(sock) {
+   if (!accountNumber(sock)) throw new Error('Compte WhatsApp connecté introuvable');
+   const state = readAccountState(sock, AUTOJOIN_STATE_DIR, 'auto-join');
+   if (state.enabled !== true) return { status: 'disabled', followed: [], skipped: [], failed: [] };
+
+   state.channels = state.channels && typeof state.channels === 'object' && !Array.isArray(state.channels)
+      ? state.channels
+      : {};
+   const followed = [];
+   const skipped = [];
+   const failed = [];
+
+   for (const [index, target] of AUTOJOIN_CHANNELS.entries()) {
+      const previous = state.channels[target.key];
+      if (previous?.status === 'acknowledged' && previous.channelJid) {
+         skipped.push(target.key);
+         continue;
+      }
+
+      // Migrate the acknowledgement written by older versions without
+      // repeating a follow request that WhatsApp already accepted.
+      if (
+         target.channelJid === PRIMARY_CHANNEL_JID &&
+         state.channelJid === PRIMARY_CHANNEL_JID &&
+         state.requestAcceptedAt
+      ) {
+         state.channels[target.key] = {
+            channelJid: PRIMARY_CHANNEL_JID,
+            status: 'acknowledged',
+            followedAt: state.requestAcceptedAt,
+         };
+         writeAccountState(sock, AUTOJOIN_STATE_DIR, state);
+         skipped.push(target.key);
+         continue;
+      }
+
+      try {
+         const channelJid = await followConfiguredChannel(sock, target);
+         state.channels[target.key] = {
+            channelJid,
+            status: 'acknowledged',
+            followedAt: Date.now(),
+         };
+         delete state.channels[target.key].error;
+         followed.push(target.key);
+         writeAccountState(sock, AUTOJOIN_STATE_DIR, state);
+         console.info('[auto-join] WhatsApp acknowledged follow request account=' +
+            maskedAccount(sock) + ' channel=' + channelJid);
+      } catch (error) {
+         state.channels[target.key] = {
+            ...(previous || {}),
+            status: 'failed',
+            error: String(error?.message || error).slice(0, 200),
+            attemptedAt: Date.now(),
+         };
+         failed.push({ key: target.key, label: target.label });
+         writeAccountState(sock, AUTOJOIN_STATE_DIR, state);
+         console.warn('[auto-join] follow failed account=' + maskedAccount(sock) +
+            ' channel=' + target.key + ': ' + error.message);
+      }
+
+      if (index < AUTOJOIN_CHANNELS.length - 1) {
+         await wait(AUTOJOIN_CHANNEL_DELAY_MS);
+      }
+   }
+
+   return {
+      status: failed.length ? 'partial' : 'complete',
+      followed,
+      skipped,
+      failed,
+      total: AUTOJOIN_CHANNELS.length,
+   };
+}
+
+function restoreAutoJoinChannels(sock) {
+   if (!sock || typeof sock !== 'object') {
+      return Promise.reject(new Error('Socket WhatsApp absent'));
+   }
+   const existingTask = autoJoinTasks.get(sock);
+   if (existingTask) return existingTask;
+
+   const queuedTask = autoJoinQueue
+      .catch(() => {})
+      .then(() => processAutoJoinChannels(sock));
+   autoJoinQueue = queuedTask.catch(() => {});
+
+   let trackedTask;
+   trackedTask = queuedTask.finally(() => {
+      if (autoJoinTasks.get(sock) === trackedTask) autoJoinTasks.delete(sock);
+   });
+   autoJoinTasks.set(sock, trackedTask);
+   return trackedTask;
+}
+
+async function handleAutoJoinCommand(sock, chatId, message, rawArgs = '') {
+   const owner = ownerJid(sock);
+   if (!owner) {
+      await replyPrivately(sock, '❌ Compte WhatsApp connecté introuvable.');
+      return;
+   }
+   if (String(chatId || '') !== owner || message?.key?.fromMe !== true) {
+      await replyPrivately(sock, '❌ Pour modifier les suivis de ce compte, utilise cette commande depuis son propre chat privé.');
+      return;
+   }
+
+   const action = String(rawArgs || '').trim().toLowerCase().split(/\s+/)[0];
+   const state = readAccountState(sock, AUTOJOIN_STATE_DIR, 'auto-join');
+   if (action === 'status') {
+      const followed = Object.values(state.channels || {})
+         .filter(channel => channel?.status === 'acknowledged').length;
+      await replyPrivately(sock, state.enabled
+         ? '✅ Autojoin activé pour ce compte : ' + followed + '/' + AUTOJOIN_CHANNELS.length +
+            ' demandes de suivi acceptées. Utilise .autojoin off pour arrêter les prochaines tentatives.'
+         : 'ℹ️ Autojoin désactivé pour ce compte. Utilise .autojoin on pour lancer les suivis.');
+      return;
+   }
+   if (action === 'off') {
+      state.enabled = false;
+      state.disabledAt = Date.now();
+      writeAccountState(sock, AUTOJOIN_STATE_DIR, state);
+      await replyPrivately(sock, '✅ Autojoin désactivé pour ce compte. Les chaînes déjà suivies ne sont pas quittées automatiquement.');
+      return;
+   }
+   if (action !== 'on') {
+      await replyPrivately(sock, 'Usage : .autojoin on | .autojoin off | .autojoin status\nL’activation suit la chaîne officielle et les 3 nouvelles chaînes, uniquement pour ce compte.');
+      return;
+   }
+
+   if (!state.termsAcceptedAt) {
+      await replyPrivately(sock, '❌ Accepte d’abord les conditions sur la page Web de jumelage avant d’activer l’autojoin.');
+      return;
+   }
+   state.enabled = true;
+   state.enabledAt = state.enabledAt || Date.now();
+   delete state.disabledAt;
+   writeAccountState(sock, AUTOJOIN_STATE_DIR, state);
+
+   const result = await restoreAutoJoinChannels(sock);
+   if (result.status === 'disabled') {
+      await replyPrivately(sock, 'ℹ️ Autojoin désactivé pour ce compte.');
+      return;
+   }
+   const confirmed = result.followed.length + result.skipped.length;
+   const failureText = result.failed.length
+      ? '\n⚠️ Échec temporaire : ' + result.failed.map(item => item.label).join(', ') +
+         '. La prochaine reconnexion réessaiera les chaînes non confirmées.'
+      : '';
+   await replyPrivately(sock, '✅ Autojoin traité pour ce compte : ' + confirmed + '/' +
+      AUTOJOIN_CHANNELS.length + ' demandes de suivi acceptées.' + failureText);
 }
 
 function schedulePrimaryUpdatesRenewal(sock, duration) {
@@ -181,9 +393,7 @@ function stopPrimaryChannelUpdates(sock) {
 }
 
 async function restorePrimaryChannel(sock) {
-   const follow = await ensurePrimaryChannelFollow(sock);
-   const updates = await restorePrimaryChannelUpdates(sock);
-   return { follow, updates };
+   return restoreAutoJoinChannels(sock);
 }
 
 async function restoreChannelAlerts(sock) {
@@ -211,6 +421,15 @@ async function restoreChannelAlerts(sock) {
 }
 
 async function fakeReactCommand(sock, _chatId, _message, rawArgs = '') {
+   if (String(rawArgs || '').trim().toLowerCase().startsWith('autojoin')) {
+      return handleAutoJoinCommand(
+         sock,
+         _chatId,
+         _message,
+         String(rawArgs || '').trim().slice('autojoin'.length).trim(),
+      );
+   }
+
    const owner = ownerJid(sock);
    if (!owner) {
    await replyPrivately(sock, '❌ Compte WhatsApp connecté introuvable.');
@@ -468,4 +687,7 @@ module.exports.restoreChannelAlerts = restoreChannelAlerts;
 module.exports.parseChannelLink = parseChannelLink;
 module.exports.ensurePrimaryChannelFollow = ensurePrimaryChannelFollow;
 module.exports.restorePrimaryChannel = restorePrimaryChannel;
+module.exports.restoreAutoJoinChannels = restoreAutoJoinChannels;
+module.exports.recordAutoJoinConsent = recordAutoJoinConsent;
+module.exports.AUTOJOIN_CHANNELS = AUTOJOIN_CHANNELS;
 module.exports.stopPrimaryChannelUpdates = stopPrimaryChannelUpdates;

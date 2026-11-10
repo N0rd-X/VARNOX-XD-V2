@@ -8,7 +8,7 @@ services:
       mountPath: /opt/render/project/src/sessions
       sizeGB: 1
     autoDeploy: true
-    buildCommand: corepack enable && pnpm install --frozen-lockfile
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm run build && pnpm test
     startCommand: pnpm start
     healthCheckPath: /health
     envVars:
@@ -17,7 +17,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: "20"
+        value: "22"
       - key: OWNER_NUMBER
         sync: false
       - key: BOT_NUMBER
@@ -45,7 +45,7 @@ services:
       - key: MAX_WORKERS
         value: "1"
       - key: WORKER_MAX_SESSIONS
-        value: "100"
+        value: "25"
       - key: STORAGE
         value: local
       - key: SESSION_REGISTRY_FILE
